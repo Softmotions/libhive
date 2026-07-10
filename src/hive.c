@@ -1242,6 +1242,25 @@ hive_session_send(hive_session_t *session)
 	return HIVE_OK;
 }
 
+
+int 
+hive_session_closed(hive_session_t *session) {
+  if (session) {
+    return session->closed;
+  }
+  return 1;
+}
+
+
+int 
+hive_session_last_error(hive_session_t *session) {
+  if (session) {
+    return session->last_err;
+  } else {
+    return 0;
+  }
+}
+
 int
 hive_session_want_read(hive_session_t *session)
 {

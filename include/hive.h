@@ -542,6 +542,20 @@ hive_session_recv(hive_session_t *session, const uint8_t *data, size_t len);
  */
 int hive_session_send(hive_session_t *session);
 
+/**
+ * Checks is hive session is closed.
+ *
+ * Returns:
+ * - 1 If hive session is closed 
+ * - 0 If hive session is open
+ */
+int hive_session_closed(hive_session_t *session);
+
+/**
+ * Gets the last error occuried in hive session.
+ */
+int hive_session_last_error(hive_session_t *session);
+
 /*
  * Advisory read-interest flag.
  *

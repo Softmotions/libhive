@@ -1246,7 +1246,7 @@ hive_session_send(hive_session_t *session)
 int 
 hive_session_closed(hive_session_t *session) {
   if (session) {
-    return session->closed;
+    return session->closed || (session->session_state == HIVE_SESSION_CLOSED);
   }
   return 1;
 }

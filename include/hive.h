@@ -552,6 +552,12 @@ int hive_session_send(hive_session_t *session);
 int hive_session_closed(hive_session_t *session);
 
 /**
+ * Returns:
+ * - 1 If session sent GOAWAY command.
+ */
+int hive_session_goaway_sent(hive_session_t *session);
+
+/**
  * Gets the last error occuried in hive session.
  */
 int hive_session_last_error(hive_session_t *session);

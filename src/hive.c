@@ -1251,6 +1251,15 @@ hive_session_closed(hive_session_t *session) {
   return 1;
 }
 
+int 
+hive_session_goaway_sent(hive_session_t *session) {
+  if (session) {
+    return session->session_state == HIVE_SESSION_GOAWAY_SENT;
+  } else {
+    return 0;
+  }
+}
+
 
 int 
 hive_session_last_error(hive_session_t *session) {

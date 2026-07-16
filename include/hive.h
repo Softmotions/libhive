@@ -17,6 +17,20 @@
 #include <sys/uio.h>
 
 /*
+ * Stream state machine values.
+ * See ARCHITECTURE.md §5.3 and RFC 9113 §5.1.
+ */
+typedef enum {
+  HIVE_STREAM_IDLE = 0,
+  HIVE_STREAM_OPEN = 1,
+  HIVE_STREAM_HALF_CLOSED_LOCAL = 2,  /* we sent END_STREAM        */
+  HIVE_STREAM_HALF_CLOSED_REMOTE = 3, /* peer sent END_STREAM       */
+  HIVE_STREAM_CLOSED = 4,
+  HIVE_STREAM_RESERVED_LOCAL = 5,  /* server push promised       */
+  HIVE_STREAM_RESERVED_REMOTE = 6, /* client received PUSH_PROMISE */
+} hive_stream_state_t;
+
+/*
  * Opaque session handle. Created by hive_session_server_new() or
  * hive_session_client_new(). All library state is contained within.
  * Not thread-safe - one session, one thread.

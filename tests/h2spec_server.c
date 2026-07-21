@@ -615,17 +615,17 @@ conn_process_io(conn_ctx_t *c, int can_read, int can_write)
 	 * fully consumed (and protocol errors queued) before normal responses are
 	 * flushed. */
 	if ((!can_read || c->drain_and_close) &&
-	    (can_write || hive_session_want_write(c->session)) &&
+	    (can_write || hive_session_want_write(c->session, 0)) &&
 	    hive_session_send(c->session) != HIVE_OK)
 		return -1;
 
-	if (c->drain_and_close && !hive_session_want_write(c->session)) {
+	if (c->drain_and_close && !hive_session_want_write(c->session, 0)) {
 		trace_conn(c, "enter tls_closing");
 		c->tls_closing = 1;
 		c->tls_close_sent = 0;
 		return 0;
 	}
-	if (!hive_session_want_read(c->session) && !hive_session_want_write(c->session))
+	if (!hive_session_want_read(c->session) && !hive_session_want_write(c->session, 0))
 		return -1;
 	return 0;
 }
@@ -774,7 +774,7 @@ main(int argc, char **argv)
 					if (!conns[i].drain_and_close &&
 					    hive_session_want_read(conns[i].session))
 						pfds[nfds].events |= POLLIN;
-					if (hive_session_want_write(conns[i].session))
+					if (hive_session_want_write(conns[i].session, 0))
 						pfds[nfds].events |= POLLOUT;
 					if (pfds[nfds].events == 0)
 						pfds[nfds].events = POLLIN;

@@ -1140,7 +1140,7 @@ test_send_control_frame_queued(void)
 	    NULL, 0u);
 
 	/* One frame queued - want_write must be true */
-	ASSERT(hive_session_want_write(&s) == 1);
+	ASSERT(hive_session_want_write(&s, 0) == 1);
 	ASSERT(s.send_iov_count == 1);
 	ASSERT(s.send_buf_used == 9u); /* header only */
 
@@ -1152,7 +1152,7 @@ test_send_control_frame_queued(void)
 	ASSERT(ret == HIVE_OK);
 
 	/* Queue drained - want_write must be false */
-	ASSERT(hive_session_want_write(&s) == 0);
+	ASSERT(hive_session_want_write(&s, 0) == 0);
 	ASSERT(s.send_iov_count == 0);
 	ASSERT(s.send_buf_used == 0u);
 	ASSERT(s.send_partial == 0);
@@ -1193,7 +1193,7 @@ test_send_partial_write(void)
 	/* 9-byte header + 8-byte payload = 17 bytes, 1 iov entry */
 	ASSERT(s.send_iov_count == 1);
 	ASSERT(s.send_buf_used == 17u);
-	ASSERT(hive_session_want_write(&s) == 1);
+	ASSERT(hive_session_want_write(&s, 0) == 1);
 
 	/* First send: partial - return only 5 of 17 bytes */
 	st.call_count    = 0;
@@ -1206,7 +1206,7 @@ test_send_partial_write(void)
 	ASSERT(st.call_count == 1);
 
 	/* Still more to send */
-	ASSERT(hive_session_want_write(&s) == 1);
+	ASSERT(hive_session_want_write(&s, 0) == 1);
 	ASSERT(s.send_partial == 1);
 	ASSERT(s.send_partial_offset == 5u);
 	ASSERT(s.send_iov_count == 1); /* queue not reset yet */
@@ -1218,7 +1218,7 @@ test_send_partial_write(void)
 	ASSERT(st.call_count == 2);
 
 	/* Queue fully drained */
-	ASSERT(hive_session_want_write(&s) == 0);
+	ASSERT(hive_session_want_write(&s, 0) == 0);
 	ASSERT(s.send_partial == 0);
 	ASSERT(s.send_partial_offset == 0u);
 	ASSERT(s.send_iov_count == 0);
@@ -1268,7 +1268,7 @@ test_send_partial_resume(void)
 	ASSERT(st.call_count == 1);
 	ASSERT(s.send_partial == 1);
 	ASSERT(s.send_partial_offset == (size_t)st.partial_bytes);
-	ASSERT(hive_session_want_write(&s) == 1);
+	ASSERT(hive_session_want_write(&s, 0) == 1);
 
 	ret = hive_session_send(&s);
 	ASSERT(ret == HIVE_OK);
@@ -1277,7 +1277,7 @@ test_send_partial_resume(void)
 	ASSERT(s.send_partial_offset == 0u);
 	ASSERT(s.send_iov_count == 0);
 	ASSERT(s.send_buf_used == 0u);
-	ASSERT(hive_session_want_write(&s) == 0);
+	ASSERT(hive_session_want_write(&s, 0) == 0);
 
 	return 1;
 }
@@ -1455,7 +1455,7 @@ test_send_fatal_error(void)
 	send_queue_append_ctrl(&s, HIVE_FRAME_SETTINGS, HIVE_FLAG_ACK, 0u,
 	    NULL, 0u);
 
-	ASSERT(hive_session_want_write(&s) == 1);
+	ASSERT(hive_session_want_write(&s, 0) == 1);
 
 	s.callbacks.send = send_cb_fatal;
 	s.user_data      = NULL;
@@ -2633,7 +2633,7 @@ test_session_server_new_null_alloc(void)
 	ASSERT(s != NULL);
 	ASSERT(s->role == HIVE_ROLE_SERVER);
 	ASSERT(s->recv_state == RECV_CLIENT_PREFACE);
-	ASSERT(hive_session_want_write(s) == 1);
+	ASSERT(hive_session_want_write(s, 0) == 1);
 	ASSERT(s->send_iov_count == 1);
 	ASSERT(s->send_iov[0].iov_len >= 9u);
 
@@ -2663,7 +2663,7 @@ test_session_client_new_null_alloc(void)
 	ASSERT(s != NULL);
 	ASSERT(s->role == HIVE_ROLE_CLIENT);
 	ASSERT(s->recv_state == RECV_SERVER_PREFACE);
-	ASSERT(hive_session_want_write(s) == 1);
+	ASSERT(hive_session_want_write(s, 0) == 1);
 	ASSERT(s->send_iov_count == 2);
 	ASSERT(s->send_iov[0].iov_len == sizeof(test_client_preface_magic));
 	ASSERT(memcmp(s->send_iov[0].iov_base, test_client_preface_magic,

@@ -1289,7 +1289,7 @@ hive_session_want_read(hive_session_t *session)
 }
 
 int
-hive_session_want_write(hive_session_t *session)
+hive_session_want_write(hive_session_t *session, int skip_datasources)
 {
 	uint32_t i;
 
@@ -1299,18 +1299,20 @@ hive_session_want_write(hive_session_t *session)
 	if (session->send_iov_count > 0 || session->send_partial != 0)
 		return 1;
 
-	if (session->send_window <= 0 || session->stream_slots == NULL)
-		return 0;
+  if (!skip_datasources) {
+    if (session->send_window <= 0 || session->stream_slots == NULL)
+      return 0;
 
-	for (i = 0; i < session->opt_max_concurrent_streams; i++) {
-		const hive_stream_t *st;
+    for (i = 0; i < session->opt_max_concurrent_streams; i++) {
+      const hive_stream_t *st;
 
-		st = &session->stream_slots[i];
-		if (st->stream_id == 0)
-			continue;
-		if (st->data_source.read_callback != NULL)
-			return 1;
-	}
+      st = &session->stream_slots[i];
+      if (st->stream_id == 0)
+        continue;
+      if (st->data_source.read_callback != NULL)
+        return 1;
+    }
+  }
 
 	return 0;
 }

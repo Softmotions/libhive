@@ -586,9 +586,11 @@ int hive_session_want_read(hive_session_t *session);
 /*
  * Advisory write-interest flag.
  *
+ * skip_datasources If 1 then skip of checking streams for unfinished data sources (hive_data_source_t)
+ *
  * Returns 1 when queued/partial/pending data exists for send path, 0 otherwise.
  */
-int hive_session_want_write(hive_session_t *session);
+int hive_session_want_write(hive_session_t *session, int skip_datasources);
 
 /* ------------------------------------------------------------------ */
 /* Submit API                                                          */

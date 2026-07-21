@@ -740,7 +740,7 @@ test_want_write_pending_data_source(void)
 	ASSERT(s->send_partial == 0);
 	ASSERT(s->send_window > 0);
 
-	ASSERT(hive_session_want_write(s) == 1);
+	ASSERT(hive_session_want_write(s, 0) == 1);
 
 	hive_session_free(s);
 	return 1;
@@ -766,7 +766,7 @@ test_want_write_blocked_by_connection_window(void)
 	ASSERT(s->send_iov_count == 0);
 	ASSERT(s->send_partial == 0);
 
-	ASSERT(hive_session_want_write(s) == 0);
+	ASSERT(hive_session_want_write(s, 0) == 0);
 
 	hive_session_free(s);
 	return 1;

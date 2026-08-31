@@ -22,7 +22,18 @@
 /* See TECH_STACK.md §7.2 and CODING_STANDARDS.md §3.5.               */
 /* ------------------------------------------------------------------ */
 
-#if defined(HIVE_DEBUG) && defined(__SANITIZE_ADDRESS__)
+#ifndef __has_feature
+#define __has_feature(x) 0
+#endif
+
+#if defined(HIVE_DEBUG) && defined(__clang__)
+#if __has_feature(address_sanitizer)
+#define HIVE_HAS_ADDRESS_SANITIZER 1
+#endif
+#endif
+
+#if defined(HIVE_DEBUG) &&                                                  \
+    (defined(__SANITIZE_ADDRESS__) || defined(HIVE_HAS_ADDRESS_SANITIZER))
 #include <sanitizer/asan_interface.h>
 #define HIVE_ASAN_POISON(ptr, size) __asan_poison_memory_region((ptr), (size))
 #define HIVE_ASAN_UNPOISON(ptr, size)                                          \
@@ -76,9 +87,9 @@ typedef struct {
 	uint32_t slot_index; /* index into stream_slots[] */
 } stream_hash_entry_t;       /* 8 bytes */
 
-
 /* Internal hive_stream_t::flags bits. */
 #define HIVE_STREAM_FLAG_HEADERS_SEEN 0x01u
+#define HIVE_STREAM_FLAG_FINAL_HEADERS_SENT 0x02u
 
 /*
  * Per-stream state object - pool-allocated from stream_slots[].
@@ -261,6 +272,7 @@ struct hive_session {
 	    reassembly_end_stream; /* END_STREAM from opening HEADERS frame  */
 	uint8_t reassembly_active; /* 1 = HEADERS/PP block in progress       */
 	uint32_t reassembly_len;   /* bytes written into reassembly_buf      */
+	uint32_t reassembly_cap;   /* allocated bytes; includes GOAWAY debug */
 	uint8_t *reassembly_buf;   /* pre-allocated reassembly buffer        */
 	uint8_t priority_payload_len; /* PRIORITY prefix bytes remaining */
 
@@ -295,6 +307,7 @@ struct hive_session {
 	/* ARCHITECTURE.md §2.10                                        */
 	/* ------------------------------------------------------------ */
 	struct iovec *send_iov; /* iovec array, opt_max_send_iov entries    */
+	uint8_t *send_iov_settings_ack; /* SETTINGS ACK completion markers       */
 	int send_iov_count;     /* entries currently queued                 */
 	uint8_t *send_buf;      /* frame serialisation buffer               */
 	size_t send_buf_used;   /* bytes written; reset to 0 after full send */

@@ -79,12 +79,15 @@ int test_stream_free_stack(void);
 int test_stream_compaction(void);
 int test_recv_headers_opens_new_stream(void);
 int test_recv_get_request_headers(void);
+int test_recv_headers_multiple_huffman_strings(void);
 int test_stream_id_monotonicity(void);
 int test_settings_recv_and_ack(void);
+int test_settings_ack_count_released_after_partial_send(void);
 int test_settings_recv_ack(void);
 int test_settings_invalid_window_size(void);
 int test_settings_invalid_frame_size(void);
 int test_settings_header_table_size_updates_encoder(void);
+int test_settings_header_table_size_encoder_capacity(void);
 int test_settings_header_table_size_pending_min(void);
 int test_settings_initial_window_retroactive_adjust(void);
 int test_settings_initial_window_retroactive_overflow(void);
@@ -94,10 +97,12 @@ int test_client_preface_first_frame_not_settings(void);
 int test_client_preface_settings_with_ack(void);
 int test_on_settings_ack_fires(void);
 int test_on_goaway_fires(void);
+int test_goaway_debug_uses_frame_capacity(void);
 int test_on_ping_fires_when_no_auto_ack(void);
 int test_on_ping_ack_fires(void);
 int test_on_connection_error_fires_before_goaway(void);
 int test_h2c_upgrade_settings_applied(void);
+int test_h2c_upgrade_header_table_size_encoder_capacity(void);
 int test_h2c_upgrade_stream1_open(void);
 int test_h2c_feed_upgrade_headers_fires_callbacks(void);
 int test_h2c_feed_upgrade_headers_double_call(void);
@@ -110,6 +115,10 @@ int test_goaway_two_phase(void);
 int test_goaway_recv_want_read_advisory(void);
 int test_goaway_recv_streams_closed(void);
 int test_client_full_request_response(void);
+int test_client_interim_then_final_response(void);
+int test_submit_outbound_validation_and_duplicate_final(void);
+int test_recv_backpressure_never_sends(void);
+int test_fatal_recv_stops_read_and_drains_goaway(void);
 
 /* ------------------------------------------------------------------ */
 /* Shared test infrastructure                                          */
@@ -1363,25 +1372,22 @@ test_iovec_overflow(void)
 
 	ret = send_queue_append_ctrl(
 	    &s, HIVE_FRAME_PING, 0u, 0u, ping_payload, sizeof(ping_payload));
-	ASSERT(ret == HIVE_OK);
-	ASSERT(cap.calls == 1);
-	ASSERT(cap.iovcnt == 4);
+	ASSERT(ret == HIVE_ERR_WOULDBLOCK);
+	ASSERT(cap.calls == 0);
 	ASSERT(s.send_partial == 0);
-	ASSERT(s.send_iov_count == 1);
-	ASSERT(s.send_iov[0].iov_len == 17u);
-	p = (const uint8_t *)s.send_iov[0].iov_base;
-	ASSERT(p[0] == 0x00);
-	ASSERT(p[1] == 0x00);
-	ASSERT(p[2] == 0x08);
-	ASSERT(p[3] == HIVE_FRAME_PING);
-	ASSERT(p[4] == 0x00);
-	ASSERT(p[8] == 0x00);
+	ASSERT(s.send_iov_count == 4);
 
 	ret = hive_session_send(&s);
 	ASSERT(ret == HIVE_OK);
-	ASSERT(cap.calls == 2);
-	ASSERT(cap.iovcnt == 1);
+	ASSERT(cap.calls == 1);
+	ASSERT(cap.iovcnt == 4);
 	ASSERT(s.send_iov_count == 0);
+
+	ret = send_queue_append_ctrl(
+	    &s, HIVE_FRAME_PING, 0u, 0u, ping_payload, sizeof(ping_payload));
+	ASSERT(ret == HIVE_OK);
+	p = (const uint8_t *)s.send_iov[0].iov_base;
+	ASSERT(p[3] == HIVE_FRAME_PING);
 
 	return 1;
 }
@@ -1414,12 +1420,16 @@ test_iovec_overflow_wouldblock(void)
 	ret = send_queue_append_ctrl(
 	    &s, HIVE_FRAME_SETTINGS, HIVE_FLAG_ACK, 0u, NULL, 0u);
 	ASSERT(ret == HIVE_ERR_WOULDBLOCK);
-	ASSERT(st.call_count == 1);
-	ASSERT(s.send_partial == 1);
+	ASSERT(st.call_count == 0);
+	ASSERT(s.send_partial == 0);
 	ASSERT(s.send_iov_count == 1);
 
 	ret = hive_session_send(&s);
 	ASSERT(ret == HIVE_OK);
+	ASSERT(st.call_count == 1);
+	ASSERT(s.send_partial == 1);
+	ASSERT(s.send_iov_count == 1);
+	ASSERT(hive_session_send(&s) == HIVE_OK);
 	ASSERT(st.call_count == 2);
 	ASSERT(s.send_partial == 0);
 	ASSERT(s.send_iov_count == 0);
@@ -1429,6 +1439,73 @@ test_iovec_overflow_wouldblock(void)
 	ASSERT(ret == HIVE_OK);
 	ASSERT(s.send_iov_count == 1);
 
+	return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Receive backpressure and fatal-state regressions (Area 06).        */
+/* ------------------------------------------------------------------ */
+
+int
+test_recv_backpressure_never_sends(void)
+{
+	static uint8_t buf[TEST_SEND_BUF_CAP];
+	static struct iovec iov[TEST_SEND_IOV_CAP];
+	send_count_state_t cap;
+	hive_session_t s;
+	uint8_t ping[17];
+	int i;
+
+	frame_recv_init(&s, HIVE_ROLE_SERVER);
+	s.send_buf = buf;
+	s.send_buf_cap = sizeof(buf);
+	s.send_iov = iov;
+	s.session_state = HIVE_SESSION_OPEN;
+	s.opt_max_send_iov = 16u;
+	memset(&cap, 0, sizeof(cap));
+	s.callbacks.send = send_cb_counting;
+	s.user_data = &cap;
+	for (i = 0; i < 13; i++)
+		ASSERT(send_queue_append_ctrl(
+		    &s, HIVE_FRAME_SETTINGS, HIVE_FLAG_ACK, 0u, NULL, 0u) ==
+		    HIVE_OK);
+
+	frame_hdr_write_at(ping, 8u, HIVE_FRAME_PING, 0u, 0u);
+	memset(ping + 9, 0, 8u);
+	ASSERT(hive_session_recv(&s, ping, sizeof(ping)) == 0);
+	ASSERT(cap.call_count == 0);
+	ASSERT(hive_session_want_write(&s, 0) == 1);
+	ASSERT(hive_session_send(&s) == HIVE_OK);
+	ASSERT(cap.call_count == 1);
+	ASSERT(hive_session_recv(&s, ping, sizeof(ping)) ==
+	       (ssize_t)sizeof(ping));
+	ASSERT(cap.call_count == 1);
+	ASSERT(hive_session_send(&s) == HIVE_OK);
+	ASSERT(cap.call_count == 2);
+	return 1;
+}
+
+int
+test_fatal_recv_stops_read_and_drains_goaway(void)
+{
+	static uint8_t buf[TEST_SEND_BUF_CAP];
+	static struct iovec iov[TEST_SEND_IOV_CAP];
+	send_capture_t cap;
+	hive_session_t s;
+	uint8_t bad_ping[10];
+
+	test_send_session_init(&s, buf, sizeof(buf), iov);
+	memset(&cap, 0, sizeof(cap));
+	s.callbacks.send = send_cb_capture;
+	s.user_data = &cap;
+	frame_hdr_write_at(bad_ping, 1u, HIVE_FRAME_PING, 0u, 0u);
+	bad_ping[9] = 0;
+	ASSERT(hive_session_recv(&s, bad_ping, sizeof(bad_ping)) == -1);
+	ASSERT(hive_session_want_read(&s) == 0);
+	ASSERT(hive_session_want_write(&s, 0) == 1);
+	ASSERT(hive_session_send(&s) == HIVE_OK);
+	ASSERT(cap.calls == 1);
+	ASSERT(hive_session_want_write(&s, 0) == 0);
 	return 1;
 }
 
@@ -1506,6 +1583,7 @@ test_send_headers_single_frame_layout(void)
 	hive_session_free(s);
 	return 1;
 }
+
 
 /* ------------------------------------------------------------------ */
 /* test_send_headers_split_layout                                     */
@@ -2720,6 +2798,31 @@ test_h2c_upgrade_settings_applied(void)
 }
 
 int
+test_h2c_upgrade_header_table_size_encoder_capacity(void)
+{
+	hive_callbacks_t cb;
+	hive_session_t *s;
+	uint8_t settings_payload[6];
+
+	memset(&cb, 0, sizeof(cb));
+	cb.send = send_cb_full;
+	settings_param_write(settings_payload,
+	                     HIVE_SETTINGS_HEADER_TABLE_SIZE,
+	                     65536u);
+	s = hive_session_server_upgrade(NULL,
+	                              NULL,
+	                              &cb,
+	                              NULL,
+	                              settings_payload,
+	                              sizeof(settings_payload));
+	ASSERT(s != NULL);
+	ASSERT(s->remote_settings.header_table_size == 65536u);
+	ASSERT(s->enc_table.pending_max == s->enc_table.ring_cap * 32u);
+	hive_session_free(s);
+	return 1;
+}
+
+int
 test_h2c_upgrade_stream1_open(void)
 {
 	hive_callbacks_t cb;
@@ -3372,6 +3475,85 @@ test_client_full_request_response(void)
 }
 
 int
+test_client_interim_then_final_response(void)
+{
+	static const uint8_t n_status[] = ":status";
+	static const uint8_t v_103[] = "103";
+	static const uint8_t v_200[] = "200";
+	hive_callbacks_t server_cb;
+	hive_callbacks_t client_cb;
+	roundtrip_server_ctx_t wire;
+	roundtrip_client_capture_t cap;
+	hive_session_t *server;
+	hive_session_t *client;
+	hive_nv_t interim;
+	hive_nv_t final;
+
+	memset(&server_cb, 0, sizeof(server_cb));
+	memset(&client_cb, 0, sizeof(client_cb));
+	memset(&wire, 0, sizeof(wire));
+	memset(&cap, 0, sizeof(cap));
+	server_cb.send = send_cb_roundtrip_collect;
+	server = hive_session_server_new(NULL, NULL, &server_cb, &wire);
+	ASSERT(server != NULL);
+	server->send_iov_count = 0;
+	server->send_buf_used = 0;
+	ASSERT(stream_open(server, 1u, HIVE_STREAM_HALF_CLOSED_REMOTE) == HIVE_OK);
+	interim = (hive_nv_t){n_status, v_103, sizeof(n_status) - 1u,
+	                       sizeof(v_103) - 1u, 0u};
+	final = (hive_nv_t){n_status, v_200, sizeof(n_status) - 1u,
+	                     sizeof(v_200) - 1u, 0u};
+	ASSERT(hive_submit_interim_response(server, 1u, &interim, 1u) == HIVE_OK);
+	ASSERT(hive_submit_response(server, 1u, &final, 1u, NULL) == HIVE_OK);
+	ASSERT(hive_session_send(server) == HIVE_OK);
+
+	client_cb.send = send_cb_full;
+	client_cb.on_begin_headers = on_roundtrip_begin_headers;
+	client_cb.on_header = on_roundtrip_header;
+	client_cb.on_headers_complete = on_roundtrip_headers_complete;
+	client = hive_session_client_new(NULL, NULL, &client_cb, &cap);
+	ASSERT(client != NULL);
+	client->send_iov_count = 0;
+	client->send_buf_used = 0;
+	client->recv_state = RECV_FRAME_HEADER;
+	client->preface_count = 0;
+	ASSERT(stream_open(client, 1u, HIVE_STREAM_HALF_CLOSED_LOCAL) == HIVE_OK);
+	ASSERT(hive_session_recv(client, wire.wire.bytes, wire.wire.len) ==
+	       (ssize_t)wire.wire.len);
+	ASSERT(cap.complete_count == 2);
+	ASSERT(client->closed == 0);
+	hive_session_free(client);
+	hive_session_free(server);
+	return 1;
+}
+
+int
+test_submit_outbound_validation_and_duplicate_final(void)
+{
+	static const uint8_t n_status[] = ":status";
+	static const uint8_t v_200[] = "200";
+	static const uint8_t n_bad[] = "Connection";
+	static const uint8_t v_bad[] = "close";
+	hive_session_t *s;
+	hive_nv_t good;
+	hive_nv_t bad;
+
+	s = new_server_send_session();
+	ASSERT(stream_open(s, 1u, HIVE_STREAM_HALF_CLOSED_REMOTE) == HIVE_OK);
+	bad = (hive_nv_t){n_bad, v_bad, sizeof(n_bad) - 1u,
+	                   sizeof(v_bad) - 1u, 0u};
+	ASSERT(hive_submit_response(s, 1u, &bad, 1u, NULL) == HIVE_ERR_INVALID_ARG);
+	good = (hive_nv_t){n_status, v_200, sizeof(n_status) - 1u,
+	                    sizeof(v_200) - 1u, 0u};
+	ASSERT(hive_submit_response(s, 1u, &good, 1u,
+	                            &(hive_data_source_t){NULL, NULL}) == HIVE_OK);
+	ASSERT(hive_submit_response(s, 1u, &good, 1u, NULL) ==
+	       HIVE_ERR_STREAM_CLOSED);
+	hive_session_free(s);
+	return 1;
+}
+
+int
 test_session_new_custom_alloc(void)
 {
 	hive_callbacks_t cb;
@@ -3388,7 +3570,7 @@ test_session_new_custom_alloc(void)
 
 	s = hive_session_server_new(&mem, NULL, &cb, NULL);
 	ASSERT(s != NULL);
-	ASSERT(st.alloc_calls == 12u);
+	ASSERT(st.alloc_calls == 13u);
 
 	before = st.alloc_calls;
 	ret = hive_session_send(s);
@@ -3702,6 +3884,55 @@ test_recv_get_request_headers(void)
 	return 1;
 }
 
+/*
+ * This exercises the public session receive path, where each header callback
+ * poisons its ephemeral Huffman value before the next field reuses it.
+ */
+int
+test_recv_headers_multiple_huffman_strings(void)
+{
+	static const uint8_t hpack_block[] = {
+		0x82, 0x86, 0x84,
+		0x40, 0x01, 'x', 0x8c,
+		0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a,
+		0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff,
+		0x7e, 0x8c,
+		0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a,
+		0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff,
+	};
+	hive_callbacks_t cb;
+	headers_capture_t cap;
+	hive_session_t *s;
+	uint8_t frame[9 + sizeof(hpack_block)];
+
+	memset(&cb, 0, sizeof(cb));
+	memset(&cap, 0, sizeof(cap));
+	cb.send = send_cb_full;
+	cb.on_begin_headers = on_begin_headers_capture;
+	cb.on_header = on_header_capture;
+	cb.on_headers_complete = on_headers_complete_capture;
+
+	s = hive_session_server_new(NULL, NULL, &cb, &cap);
+	ASSERT(s != NULL);
+	s->recv_state = RECV_FRAME_HEADER;
+	s->preface_count = 0;
+
+	frame_hdr_write_at(frame,
+	                  sizeof(hpack_block),
+	                  HIVE_FRAME_HEADERS,
+	                  HIVE_FLAG_END_HEADERS | HIVE_FLAG_END_STREAM,
+	                  1u);
+	memcpy(frame + 9, hpack_block, sizeof(hpack_block));
+
+	ASSERT(hive_session_recv(s, frame, sizeof(frame)) ==
+	       (ssize_t)sizeof(frame));
+	ASSERT(cap.header_count == 5);
+	ASSERT(cap.complete_count == 1);
+
+	hive_session_free(s);
+	return 1;
+}
+
 int
 test_stream_id_monotonicity(void)
 {
@@ -3750,7 +3981,7 @@ test_settings_recv_and_ack(void)
 	ASSERT(hive_session_recv(s, frame, n) == (ssize_t)n);
 
 	ASSERT(s->remote_settings.initial_window_size == 131072u);
-	ASSERT(s->inbound_settings_count == 0u);
+	ASSERT(s->inbound_settings_count == 1u);
 	ASSERT(s->send_iov_count == 1);
 	ASSERT(cap.settings_count == 1);
 
@@ -3762,7 +3993,46 @@ test_settings_recv_and_ack(void)
 	ASSERT(ack[6] == 0u);
 	ASSERT(ack[7] == 0u);
 	ASSERT(ack[8] == 0u);
+	ASSERT(hive_session_send(s) == HIVE_OK);
+	ASSERT(s->inbound_settings_count == 0u);
 
+	hive_session_free(s);
+	return 1;
+}
+
+int
+test_settings_ack_count_released_after_partial_send(void)
+{
+	partial_send_state_t send_state;
+	hive_callbacks_t cb;
+	hive_session_t *s;
+	uint8_t frame[9];
+	size_t n;
+
+	memset(&send_state, 0, sizeof(send_state));
+	/* Complete one ACK and partially transmit the next in the same batch. */
+	send_state.partial_bytes = 10;
+	memset(&cb, 0, sizeof(cb));
+	cb.send = send_cb_partial;
+	s = hive_session_server_new(NULL, NULL, &cb, &send_state);
+	ASSERT(s != NULL);
+	s->send_iov_count = 0;
+	s->send_buf_used = 0;
+	s->send_partial = 0;
+	s->send_partial_offset = 0;
+	s->recv_state = RECV_FRAME_HEADER;
+	s->preface_count = 0;
+	n = build_settings_frame(frame, 0u, NULL, 0u);
+	ASSERT(hive_session_recv(s, frame, n) == (ssize_t)n);
+	ASSERT(hive_session_recv(s, frame, n) == (ssize_t)n);
+	ASSERT(s->send_iov_count == 2);
+	ASSERT(s->inbound_settings_count == 2u);
+	ASSERT(hive_session_send(s) == HIVE_OK);
+	ASSERT(s->inbound_settings_count == 1u);
+	ASSERT(hive_session_send(s) == HIVE_OK);
+	ASSERT(s->inbound_settings_count == 0u);
+	ASSERT(hive_session_recv(s, frame, n) == (ssize_t)n);
+	ASSERT(s->inbound_settings_count == 1u);
 	hive_session_free(s);
 	return 1;
 }
@@ -3857,6 +4127,53 @@ test_settings_header_table_size_updates_encoder(void)
 	ASSERT(s->enc_table.pending_max == 512u);
 	ASSERT(s->enc_table.pending_min == 512u);
 	ASSERT(s->enc_table.has_pending == 1u);
+
+	hive_session_free(s);
+	return 1;
+}
+
+int
+test_settings_header_table_size_encoder_capacity(void)
+{
+	settings_capture_t cap;
+	hive_session_t *s;
+	uint8_t payload[6];
+	uint8_t frame[15];
+	uint8_t values[129];
+	hive_nv_t nva[129];
+	uint8_t block[1024];
+	size_t n;
+	size_t block_len;
+	uint32_t i;
+
+	memset(&cap, 0, sizeof(cap));
+	s = new_server_recv_session(&cap);
+	ASSERT(s != NULL);
+	settings_param_write(payload, HIVE_SETTINGS_HEADER_TABLE_SIZE, 65536u);
+	n = build_settings_frame(frame, 0u, payload, sizeof(payload));
+	ASSERT(hive_session_recv(s, frame, n) == (ssize_t)n);
+	ASSERT(s->remote_settings.header_table_size == 65536u);
+	ASSERT(s->enc_table.pending_max == s->enc_table.ring_cap * 32u);
+
+	for (i = 0; i < 129u; i++) {
+		values[i] = (uint8_t)i;
+		nva[i].name = (const uint8_t *)"x";
+		nva[i].name_len = 1u;
+		nva[i].value = &values[i];
+		nva[i].value_len = 1u;
+		nva[i].flags = 0u;
+	}
+	ASSERT(hpack_encode_block(&s->enc_table,
+	                         &s->mem,
+	                         nva,
+	                         129u,
+	                         block,
+	                         sizeof(block),
+	                         &block_len) == HIVE_OK);
+	ASSERT(block_len > 0u);
+	ASSERT(s->enc_table.max_size == s->enc_table.ring_cap * 32u);
+	ASSERT(s->enc_table.count < s->enc_table.ring_cap);
+	ASSERT(s->enc_table.size <= s->enc_table.max_size);
 
 	hive_session_free(s);
 	return 1;
@@ -4103,6 +4420,54 @@ test_on_goaway_fires(void)
 }
 
 int
+test_goaway_debug_uses_frame_capacity(void)
+{
+	callback_capture_t cap;
+	hive_callbacks_t cb;
+	hive_options_t *opt;
+	hive_session_t *s;
+	uint8_t *debug;
+	uint8_t *frame;
+	size_t debug_len;
+	size_t frame_len;
+	size_t split;
+
+	memset(&cap, 0, sizeof(cap));
+	memset(&cb, 0, sizeof(cb));
+	cb.send = send_cb_full;
+	cb.on_goaway = on_goaway_cb;
+	opt = hive_options_new();
+	ASSERT(opt != NULL);
+	ASSERT(hive_options_set_max_continuation_size(opt, 16384u) == HIVE_OK);
+	ASSERT(hive_options_set_max_frame_size(opt, 32768u) == HIVE_OK);
+	s = hive_session_server_new(NULL, opt, &cb, &cap);
+	ASSERT(s != NULL);
+	s->recv_state = RECV_FRAME_HEADER;
+	s->preface_count = 0;
+	debug_len = 32760u;
+	debug = malloc(debug_len);
+	frame = malloc(9u + 8u + debug_len);
+	ASSERT(debug != NULL && frame != NULL);
+	memset(debug, 0xa5, debug_len);
+	frame_len = build_goaway_frame(
+	    frame, 3u, HIVE_H2_PROTOCOL_ERROR, debug, debug_len);
+	split = 9u + 8u + 37u;
+	ASSERT(hive_session_recv(s, frame, split) == (ssize_t)split);
+	ASSERT(hive_session_recv(s, frame + split, frame_len - split) ==
+	       (ssize_t)(frame_len - split));
+	ASSERT(cap.goaway_count == 1);
+	ASSERT(cap.goaway_debug_len == debug_len);
+	ASSERT(memcmp(cap.goaway_debug_data, debug, debug_len) == 0);
+	ASSERT(s->reassembly_cap == debug_len);
+
+	free(frame);
+	free(debug);
+	hive_session_free(s);
+	hive_options_free(opt);
+	return 1;
+}
+
+int
 test_on_ping_fires_when_no_auto_ack(void)
 {
 	callback_capture_t cap;
@@ -4179,4 +4544,3 @@ test_on_connection_error_fires_before_goaway(void)
 	hive_session_free(s);
 	return 1;
 }
-

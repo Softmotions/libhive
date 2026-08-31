@@ -1,6 +1,7 @@
 # libhive
 
-libhive is a standalone HTTP/2 protocol engine in C11 for Linux and OpenBSD.
+libhive is a standalone HTTP/2 protocol engine in C11 for 64-bit POSIX
+targets, supported on Linux and OpenBSD.
 It implements framing, stream state management, HPACK, flow control, push,
 GOAWAY, and h2c, while doing zero I/O: you feed received bytes into
 `hive_session_recv()`, submit work with `hive_submit_*()`, and flush queued
@@ -8,13 +9,15 @@ frames with `hive_session_send()` through your own transport layer.
 
 ## Requirements
 
-- C11 compiler (project uses `clang` in the default `Makefile`)
-- libc only for the core library
+- 64-bit C11 compiler and POSIX interfaces (the default `Makefile` uses
+  `clang`)
+- No runtime dependency beyond the platform C/POSIX environment for the core
+  static library
 
 ## Build and Install
 
 ```bash
-make
+make dev
 make install
 ```
 
@@ -99,6 +102,9 @@ clang -std=c11 -Wall -Wextra -Wpedantic -Iinclude \
 
 - Zero I/O by design: sockets/TLS/event-loop ownership is entirely caller-side
 - Not thread-safe per session (`hive_session_recv/send/submit/free` must not race)
+- `hive_session_recv()` is non-reentrant and never performs transport I/O or
+  invokes a DATA-source read callback. When its bounded output queue is full,
+  drain with `hive_session_send()` and re-feed the unconsumed input.
 - Single-session configuration is fixed at creation (no live option mutation)
 - Out of scope in v1: HTTP/3, RFC 8441 extended CONNECT/WebSocket, RFC 9218
 

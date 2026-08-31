@@ -12,23 +12,20 @@
 #ifndef HIVE_H
 #define HIVE_H
 
+/* v1.x supports 64-bit POSIX targets only. */
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ < 8
+#error "libhive v1.x requires a 64-bit target"
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/uio.h>
 
-/*
- * Stream state machine values.
- * See ARCHITECTURE.md §5.3 and RFC 9113 §5.1.
- */
-typedef enum {
-  HIVE_STREAM_IDLE = 0,
-  HIVE_STREAM_OPEN = 1,
-  HIVE_STREAM_HALF_CLOSED_LOCAL = 2,  /* we sent END_STREAM        */
-  HIVE_STREAM_HALF_CLOSED_REMOTE = 3, /* peer sent END_STREAM       */
-  HIVE_STREAM_CLOSED = 4,
-  HIVE_STREAM_RESERVED_LOCAL = 5,  /* server push promised       */
-  HIVE_STREAM_RESERVED_REMOTE = 6, /* client received PUSH_PROMISE */
-} hive_stream_state_t;
+/* libhive release version. */
+#define HIVE_VERSION_MAJOR 1
+#define HIVE_VERSION_MINOR 1
+#define HIVE_VERSION_PATCH 0
+#define HIVE_VERSION_STRING "1.1.0"
 
 /*
  * Opaque session handle. Created by hive_session_server_new() or
@@ -42,6 +39,17 @@ typedef struct hive_session hive_session_t;
  * session constructors, and freed by hive_options_free().
  */
 typedef struct hive_options hive_options_t;
+
+/* Fixed public stream-state values returned by hive_stream_get_state(). */
+typedef enum hive_stream_state {
+	HIVE_STREAM_IDLE = 0,
+	HIVE_STREAM_OPEN = 1,
+	HIVE_STREAM_HALF_CLOSED_LOCAL = 2,
+	HIVE_STREAM_HALF_CLOSED_REMOTE = 3,
+	HIVE_STREAM_CLOSED = 4,
+	HIVE_STREAM_RESERVED_LOCAL = 5,
+	HIVE_STREAM_RESERVED_REMOTE = 6,
+} hive_stream_state_t;
 
 /*
  * Buffer handle for header name/value delivery.
@@ -108,7 +116,9 @@ typedef struct hive_mem {
  *
  * read_callback is invoked by hive_session_send() to produce DATA payload
  * bytes. The callback may either write into *buf (copy path) or set
- * HIVE_DATA_FLAG_NO_COPY and redirect *buf to caller-owned memory.
+ * HIVE_DATA_FLAG_NO_COPY and redirect *buf to caller-owned memory. That
+ * memory must remain valid until hive_session_want_write() returns 0 after
+ * all queued bytes have been drained, including across partial writes.
  * See ARCHITECTURE.md §6.5 and §9.4.
  */
 typedef struct hive_data_source hive_data_source_t;
@@ -159,17 +169,17 @@ typedef enum {
  * All error codes are negative.
  */
 #define HIVE_OK 0
-#define HIVE_ERR -1
-#define HIVE_ERR_NOMEM -2
-#define HIVE_ERR_INVALID_ARG -3
-#define HIVE_ERR_PROTOCOL -4
-#define HIVE_ERR_COMPRESSION -5
-#define HIVE_ERR_FLOW_CONTROL -6
-#define HIVE_ERR_REFUSED_STREAM -7
-#define HIVE_ERR_STREAM_CLOSED -8
-#define HIVE_ERR_GOAWAY -9
-#define HIVE_ERR_SESSION_CLOSED -10
-#define HIVE_ERR_WOULDBLOCK -11
+#define HIVE_ERR (-1)
+#define HIVE_ERR_NOMEM (-2)
+#define HIVE_ERR_INVALID_ARG (-3)
+#define HIVE_ERR_PROTOCOL (-4)
+#define HIVE_ERR_COMPRESSION (-5)
+#define HIVE_ERR_FLOW_CONTROL (-6)
+#define HIVE_ERR_REFUSED_STREAM (-7)
+#define HIVE_ERR_STREAM_CLOSED (-8)
+#define HIVE_ERR_GOAWAY (-9)
+#define HIVE_ERR_SESSION_CLOSED (-10)
+#define HIVE_ERR_WOULDBLOCK (-11)
 
 /*
  * HTTP/2 wire error codes (for GOAWAY and RST_STREAM frames).
@@ -222,8 +232,11 @@ typedef struct hive_settings {
  * Callback set. All fields are optional (NULL = not registered).
  *
  * Return convention for callbacks returning int:
- *   - return 0 to continue processing
- *   - return non-zero to abort the current operation and propagate an error
+ *   - delivery callbacks (header-block, DATA, and PUSH_PROMISE callbacks)
+ *     may veto their stream. HIVE_ERR_COMPRESSION and HIVE_ERR_REFUSED_STREAM
+ *     retain their documented special treatment; other non-zero values queue
+ *     RST_STREAM with PROTOCOL_ERROR.
+ *   - notification callbacks are advisory; their return values are ignored.
  *
  * on_goaway debug_data and on_data_chunk data pointers are transient and valid
  * only for the duration of their callback. See ARCHITECTURE.md §9.6.
@@ -233,7 +246,7 @@ typedef struct hive_callbacks {
 	 * Called before decoding a header block for `stream_id`.
 	 *
 	 * Params: session, stream_id, user_data.
-	 * Returns: 0 to continue, non-zero to fail the receive path.
+	 * Returns: 0 to continue; other values veto this stream.
 	 */
 	int (*on_begin_headers)(hive_session_t *session,
 	                        uint32_t stream_id,
@@ -255,7 +268,7 @@ typedef struct hive_callbacks {
 	 *   - `HIVE_BUF_VALID` is cleared after callback return.
 	 *   - Call `hive_buf_retain()` within this callback to persist data.
 	 *
-	 * Returns: 0 to continue, non-zero to fail the receive path.
+	 * Returns: 0 to continue; other values veto this stream.
 	 */
 	int (*on_header)(hive_session_t *session,
 	                 uint32_t stream_id,
@@ -268,7 +281,7 @@ typedef struct hive_callbacks {
 	 * Called after a header block is fully decoded for `stream_id`.
 	 *
 	 * Params: session, stream_id, flags, user_data.
-	 * Returns: 0 to continue, non-zero to fail the receive path.
+	 * Returns: 0 to continue; other values veto this stream.
 	 */
 	int (*on_headers_complete)(hive_session_t *session,
 	                           uint32_t stream_id,
@@ -280,8 +293,8 @@ typedef struct hive_callbacks {
 	 *
 	 * Params: session, stream_id, data pointer, len, flags, user_data.
 	 * Lifetime: `data` points into caller-provided recv bytes and is valid
-	 * only during the callback. Returns: 0 to continue, non-zero to fail
-	 * the receive path.
+	 * only during the callback. Returns: 0 to continue; other values veto this
+	 * stream and queue RST_STREAM with PROTOCOL_ERROR.
 	 */
 	int (*on_data_chunk)(hive_session_t *session,
 	                     uint32_t stream_id,
@@ -296,7 +309,7 @@ typedef struct hive_callbacks {
 	                       uint32_t error_code,
 	                       void *user_data);
 
-	/* Called when a PUSH_PROMISE is received. */
+	/* Called when a PUSH_PROMISE is received. A non-zero result vetoes it. */
 	int (*on_push_promise)(hive_session_t *session,
 	                       uint32_t stream_id,
 	                       uint32_t promised_stream_id,
@@ -539,6 +552,12 @@ void hive_session_free(hive_session_t *session);
  * data:    input bytes from transport read path.
  * len:     number of bytes in data.
  *
+ * This function never calls hive_session_send(), the transport send callback,
+ * or a DATA-source read callback. If queued output reaches its bounded
+ * capacity, it returns the input bytes consumed so far; call
+ * hive_session_send() until hive_session_want_write() is zero, then re-feed
+ * the unconsumed input. It is not re-entrant.
+ *
  * Returns:
  *   - >= 0: number of bytes consumed from data
  *   - -1: fatal receive-path failure
@@ -603,6 +622,8 @@ int hive_session_want_write(hive_session_t *session, int skip_datasources);
  * stream_id:   target stream.
  * nva/nvlen:   response headers.
  * data_source: optional body source; NULL means headers-only response.
+ *              To send trailers, have its read callback return 0 without
+ *              HIVE_DATA_FLAG_EOF, then call hive_submit_trailers().
  *
  * Returns HIVE_OK or a negative HIVE_ERR_* code.
  */
@@ -615,7 +636,8 @@ int hive_submit_response(hive_session_t *session,
 /*
  * Queue trailing headers with END_STREAM for stream_id.
  *
- * nva must not include pseudo-headers.
+ * nva must not include pseudo-headers. A response data callback may finish
+ * without HIVE_DATA_FLAG_EOF, leaving the local side open for this call.
  * Returns HIVE_OK or a negative HIVE_ERR_* code.
  */
 int hive_submit_trailers(hive_session_t *session,
@@ -754,7 +776,8 @@ hive_settings_t hive_session_get_remote_settings(hive_session_t *session);
  *
  * Returns HIVE_STREAM_IDLE when session/stream is absent.
  */
-int hive_stream_get_state(hive_session_t *session, uint32_t stream_id);
+hive_stream_state_t
+hive_stream_get_state(hive_session_t *session, uint32_t stream_id);
 /*
  * Attach opaque user pointer to an open stream.
  *
@@ -822,6 +845,11 @@ void hive_hpack_decoder_free(hive_hpack_decoder_t *dec);
  *     and opt_max_header_count. This API has no options struct and does not
  *     enforce those limits. Callers embedding this in a security-sensitive
  *     context must impose their own size limits before or after calling.
+ *
+ * Output fields point into decoder-owned storage. They are replaced by the
+ * next successful decode call and invalid after hive_hpack_decoder_free().
+ * The standalone API always uses the system allocator; it does not accept
+ * hive_mem_t.
  */
 /*
  * Decode one header field incrementally from `in`.

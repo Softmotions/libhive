@@ -53,6 +53,7 @@ session_error(hive_session_t *s, int hive_err, uint32_t h2_err)
 	s->last_err = hive_err;
 	s->last_h2_err = h2_err;
 	s->closed = 1;
+	s->session_state = HIVE_SESSION_CLOSED;
 	if (s->callbacks.on_connection_error != NULL) {
 		(void)s->callbacks.on_connection_error(
 		    s, hive_err, h2_err, s->user_data);
@@ -403,12 +404,7 @@ settings_apply_param(hive_session_t *s, uint16_t param_id, uint32_t param_val)
 	switch (param_id) {
 	case HIVE_SETTINGS_HEADER_TABLE_SIZE:
 		s->remote_settings.header_table_size = param_val;
-		if (s->enc_table.has_pending == 0 ||
-		    param_val < s->enc_table.pending_min) {
-			s->enc_table.pending_min = param_val;
-		}
-		s->enc_table.pending_max = param_val;
-		s->enc_table.has_pending = 1;
+		hpack_table_set_pending_max(&s->enc_table, param_val);
 		break;
 	case HIVE_SETTINGS_ENABLE_PUSH:
 		if (param_val > 1)
@@ -473,7 +469,8 @@ settings_payload_complete(hive_session_t *s)
 	    s, HIVE_FRAME_SETTINGS, HIVE_FLAG_ACK, 0u, NULL, 0u);
 	if (ret != HIVE_OK)
 		return session_error(s, HIVE_ERR_NOMEM, HIVE_H2_INTERNAL_ERROR);
-	s->inbound_settings_count--;
+	if (s->send_iov_settings_ack != NULL)
+		s->send_iov_settings_ack[s->send_iov_count - 1] = 1u;
 
 	if (s->callbacks.on_settings != NULL)
 		(void)s->callbacks.on_settings(s, s->user_data);
@@ -502,10 +499,14 @@ headers_open_new_stream(hive_session_t *s, uint32_t stream_id)
 	if (stream_id <= s->last_stream_id_remote)
 		return protocol_error(s);
 
-	if (s->peer_stream_open_count >= s->opt_max_concurrent_streams)
-		return protocol_error(s);
-	if (s->stream_open_count >= s->opt_max_concurrent_streams)
-		return protocol_error(s);
+	/* RFC 9113 §5.1.2: exceeding MAX_CONCURRENT_STREAMS is a
+	 * stream-scoped REFUSED_STREAM condition, not a connection error.  Keep
+	 * decoding the block to preserve HPACK synchronization. */
+	if (s->peer_stream_open_count >= s->opt_max_concurrent_streams ||
+	    s->stream_open_count >= s->opt_max_concurrent_streams) {
+		s->reassembly_stream_error_code = HIVE_H2_REFUSED_STREAM;
+		return 0;
+	}
 
 	ret = stream_open(s, stream_id, HIVE_STREAM_OPEN);
 	if (ret != HIVE_OK)
@@ -733,6 +734,18 @@ frame_recv_process(hive_session_t *s, const uint8_t *data, size_t len)
 			break;
 
 		case RECV_FRAME_HEADER:
+			/*
+			 * A receive operation can queue at most two WINDOW_UPDATEs,
+			 * followed by an RST_STREAM or GOAWAY.  Leave room for those
+			 * control frames before accepting a new frame.  This makes queue
+			 * pressure an exact consume/drain/refeed boundary and keeps recv()
+			 * free of transport I/O.
+			 */
+			if (s->opt_max_send_iov < 4u ||
+			    s->send_iov_count > (int)s->opt_max_send_iov - 4 ||
+			    s->send_buf_cap < 68u ||
+			    s->send_buf_used > s->send_buf_cap - 68u)
+				return (ssize_t)consumed;
 			n = 9u - s->frame_hdr_count;
 			if (n > avail) {
 				n = avail;
@@ -801,9 +814,10 @@ frame_recv_process(hive_session_t *s, const uint8_t *data, size_t len)
 				if (headers_open_new_stream(
 				        s, s->cur_frame.stream_id) != 0)
 					return -1;
-				s->reassembly_stream_error_code =
-				    headers_illegal_state_error(
-				        s, s->cur_frame.stream_id);
+				if (s->reassembly_stream_error_code == 0u)
+					s->reassembly_stream_error_code =
+					    headers_illegal_state_error(
+					        s, s->cur_frame.stream_id);
 			}
 
 			if (s->cur_frame.type == HIVE_FRAME_HEADERS &&
@@ -1111,18 +1125,29 @@ frame_recv_process(hive_session_t *s, const uint8_t *data, size_t len)
 				st->content_length_received += (uint64_t)n;
 			}
 			if (n > 0 && s->callbacks.on_data_chunk != NULL) {
+				int cb_ret;
 				/* SECURITY: on_data_chunk receives a zero-copy
 				 * pointer into caller-owned input memory. Its
 				 * lifetime is only for the callback duration;
 				 * the library cannot poison caller-owned input
 				 * after return. */
-				(void)s->callbacks.on_data_chunk(
+				cb_ret = s->callbacks.on_data_chunk(
 				    s,
 				    s->cur_frame.stream_id,
 				    data + consumed,
 				    n,
 				    s->cur_frame.flags,
 				    s->user_data);
+				if (cb_ret != HIVE_OK) {
+					if (st != NULL)
+						stream_recv_close(
+						    s, st, HIVE_H2_PROTOCOL_ERROR);
+					(void)stream_error(s,
+					                   s->cur_frame.stream_id,
+					                   HIVE_ERR_PROTOCOL,
+					                   HIVE_H2_PROTOCOL_ERROR);
+					s->recv_state = RECV_SKIP_PAYLOAD;
+				}
 			}
 			consumed += n;
 			s->payload_remaining -= (uint32_t)n;
@@ -1815,6 +1840,11 @@ frame_recv_process(hive_session_t *s, const uint8_t *data, size_t len)
 				n = avail;
 			}
 			if (n > 0) {
+				if (s->reassembly_cap != 0u &&
+				    n > s->reassembly_cap - s->reassembly_len)
+					return session_error(s,
+					                     HIVE_ERR_PROTOCOL,
+					                     HIVE_H2_FRAME_SIZE_ERROR);
 				if (s->reassembly_buf != NULL) {
 					copy_bytes(s->reassembly_buf +
 					               s->reassembly_len,

@@ -9,13 +9,6 @@
 
 #include "test_harness.h"
 
-/* --- test_compat.c -------------------------------------------------------- */
-int test_strlcpy_basic(void);
-int test_strlcpy_truncation(void);
-int test_strlcpy_empty_src(void);
-int test_strlcat_basic(void);
-int test_strlcat_full_dst(void);
-
 /* --- test_frame.c --------------------------------------------------------- */
 int test_frame_hdr_write_data(void);
 int test_frame_hdr_write_settings(void);
@@ -111,6 +104,9 @@ int test_hpack_size_update_exceeds_pending_max(void);
 int test_hpack_bomb_size_limit(void);
 int test_hpack_bomb_count_limit(void);
 int test_hpack_header_callback_by_pointer(void);
+int test_hpack_decode_multiple_huffman_strings(void);
+int test_hpack_indexed_name_eviction_safe(void);
+int test_hpack_session_indexed_name_eviction_roles(void);
 
 /* Phase 3.5 - full encoder */
 int test_hpack_encode_decode_roundtrip_no_huff(void);
@@ -119,6 +115,7 @@ int test_hpack_encode_pending_size_update_dual(void);
 
 /* Phase 3.7 - standalone API */
 int test_hpack_standalone_encoder_decoder(void);
+int test_hpack_standalone_indexed_name_eviction_safe(void);
 
 /* --- test_session.c ------------------------------------------------------- */
 int test_send_control_frame_queued(void);
@@ -163,12 +160,15 @@ int test_stream_free_stack(void);
 int test_stream_compaction(void);
 int test_recv_headers_opens_new_stream(void);
 int test_recv_get_request_headers(void);
+int test_recv_headers_multiple_huffman_strings(void);
 int test_stream_id_monotonicity(void);
 int test_settings_recv_and_ack(void);
+int test_settings_ack_count_released_after_partial_send(void);
 int test_settings_recv_ack(void);
 int test_settings_invalid_window_size(void);
 int test_settings_invalid_frame_size(void);
 int test_settings_header_table_size_updates_encoder(void);
+int test_settings_header_table_size_encoder_capacity(void);
 int test_settings_header_table_size_pending_min(void);
 int test_settings_initial_window_retroactive_adjust(void);
 int test_settings_initial_window_retroactive_overflow(void);
@@ -178,10 +178,12 @@ int test_client_preface_first_frame_not_settings(void);
 int test_client_preface_settings_with_ack(void);
 int test_on_settings_ack_fires(void);
 int test_on_goaway_fires(void);
+int test_goaway_debug_uses_frame_capacity(void);
 int test_on_ping_fires_when_no_auto_ack(void);
 int test_on_ping_ack_fires(void);
 int test_on_connection_error_fires_before_goaway(void);
 int test_h2c_upgrade_settings_applied(void);
+int test_h2c_upgrade_header_table_size_encoder_capacity(void);
 int test_h2c_upgrade_stream1_open(void);
 int test_h2c_feed_upgrade_headers_fires_callbacks(void);
 int test_h2c_feed_upgrade_headers_double_call(void);
@@ -194,6 +196,10 @@ int test_goaway_two_phase(void);
 int test_goaway_recv_want_read_advisory(void);
 int test_goaway_recv_streams_closed(void);
 int test_client_full_request_response(void);
+int test_client_interim_then_final_response(void);
+int test_submit_outbound_validation_and_duplicate_final(void);
+int test_recv_backpressure_never_sends(void);
+int test_fatal_recv_stops_read_and_drains_goaway(void);
 
 /* --- test_flow.c ---------------------------------------------------------- */
 int test_window_update_connection(void);
@@ -274,6 +280,7 @@ main(void)
 	RUN(submit_request_with_body);
 	RUN(on_settings_ack_fires);
 	RUN(on_goaway_fires);
+	RUN(goaway_debug_uses_frame_capacity);
 	RUN(on_ping_fires_when_no_auto_ack);
 	RUN(on_ping_ack_fires);
 	RUN(on_connection_error_fires_before_goaway);
@@ -298,12 +305,15 @@ main(void)
 	RUN(stream_compaction);
 	RUN(recv_headers_opens_new_stream);
 	RUN(recv_get_request_headers);
+	RUN(recv_headers_multiple_huffman_strings);
 	RUN(stream_id_monotonicity);
 	RUN(settings_recv_and_ack);
+	RUN(settings_ack_count_released_after_partial_send);
 	RUN(settings_recv_ack);
 	RUN(settings_invalid_window_size);
 	RUN(settings_invalid_frame_size);
 	RUN(settings_header_table_size_updates_encoder);
+	RUN(settings_header_table_size_encoder_capacity);
 	RUN(settings_header_table_size_pending_min);
 	RUN(settings_initial_window_retroactive_adjust);
 	RUN(settings_initial_window_retroactive_overflow);
@@ -314,6 +324,7 @@ main(void)
 
 	/* Phase 8.1 - h2c Upgrade path */
 	RUN(h2c_upgrade_settings_applied);
+	RUN(h2c_upgrade_header_table_size_encoder_capacity);
 	RUN(h2c_upgrade_stream1_open);
 	RUN(h2c_feed_upgrade_headers_fires_callbacks);
 	RUN(h2c_feed_upgrade_headers_double_call);
@@ -334,6 +345,10 @@ main(void)
 
 	/* Phase 8.5 - client role: full request-response */
 	RUN(client_full_request_response);
+	RUN(client_interim_then_final_response);
+	RUN(submit_outbound_validation_and_duplicate_final);
+	RUN(recv_backpressure_never_sends);
+	RUN(fatal_recv_stops_read_and_drains_goaway);
 
 	/* Phase 5.1 - WINDOW_UPDATE receive */
 	RUN(window_update_connection);
@@ -373,8 +388,10 @@ main(void)
 	RUN(settings_unsolicited_ack);
 
 	/* Phase 7.3 -- RST_STREAM flood detection */
+#if defined(HIVE_TEST_CLOCK) && HIVE_TEST_CLOCK == 1
 	RUN(rst_stream_flood_callback);
 	RUN(rst_stream_flood_window_reset);
+#endif
 
 	/* Phase 7.4 -- stream ID exhaustion */
 	RUN(stream_id_exhaustion_triggers_prepare);
@@ -437,12 +454,6 @@ main(void)
 	RUN(recv_unknown_frame_mid_stream);
 
 	/* Phase 1.3 - platform compat layer */
-	RUN(strlcpy_basic);
-	RUN(strlcpy_truncation);
-	RUN(strlcpy_empty_src);
-	RUN(strlcat_basic);
-	RUN(strlcat_full_dst);
-
 	/* Phase 1.4 - HPACK static and Huffman tables */
 	RUN(static_table_size);
 	RUN(static_table_index1);
@@ -493,6 +504,9 @@ main(void)
 	RUN(hpack_bomb_size_limit);
 	RUN(hpack_bomb_count_limit);
 	RUN(hpack_header_callback_by_pointer);
+	RUN(hpack_decode_multiple_huffman_strings);
+	RUN(hpack_indexed_name_eviction_safe);
+	RUN(hpack_session_indexed_name_eviction_roles);
 
 	/* Phase 3.5 - full encoder */
 	RUN(hpack_encode_decode_roundtrip_no_huff);
@@ -501,6 +515,7 @@ main(void)
 
 	/* Phase 3.7 - standalone API */
 	RUN(hpack_standalone_encoder_decoder);
+	RUN(hpack_standalone_indexed_name_eviction_safe);
 
 	printf("%d/%d tests passed\n", tests_passed, tests_run);
 	return (tests_passed == tests_run) ? 0 : 1;

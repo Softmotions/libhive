@@ -2391,11 +2391,26 @@ hpack_encode_block(hpack_table_t *table,
 		size_t slen;
 		int st_match;
 		int dyn_match;
+		int no_index;
+		uint8_t literal_top;
+		int literal_bits;
 
 		nv = &nva[i];
 		if (nv->name == NULL || nv->name_len > UINT32_MAX ||
 		    nv->value_len > UINT32_MAX)
 			return HIVE_ERR_INVALID_ARG;
+
+		/*
+		 * RFC 7541 §6.2.3: a never-indexed field uses the
+		 * "literal never indexed" representation (0x10, 4-bit name index).
+		 * Encoding it with 0x40 (literal with incremental indexing) would
+		 * make the peer insert the entry while the local insert below is
+		 * skipped, so the encoder and decoder dynamic tables diverge and
+		 * every following header block is corrupt.
+		 */
+		no_index = (nv->flags & HIVE_NV_FLAG_NO_INDEX) != 0;
+		literal_top = no_index ? 0x10u : 0x40u;
+		literal_bits = no_index ? 4 : 6;
 
 		st_match = hpack_static_lookup(nv, &static_exact, &static_name);
 		if (st_match == HPACK_LOOKUP_EXACT) {
@@ -2426,7 +2441,8 @@ hpack_encode_block(hpack_table_t *table,
 		if (st_match == HPACK_LOOKUP_NAME_ONLY) {
 			idx = static_name;
 			n = hpack_encode_int(
-			    out + pos, out_cap - pos, 0x40u, 6, idx);
+			    out + pos, out_cap - pos, literal_top, literal_bits,
+			    idx);
 			if (n == 0)
 				return HIVE_ERR_NOMEM;
 			pos += n;
@@ -2437,7 +2453,7 @@ hpack_encode_block(hpack_table_t *table,
 				return HIVE_ERR_NOMEM;
 			pos += slen;
 
-			if ((nv->flags & HIVE_NV_FLAG_NO_INDEX) == 0) {
+			if (!no_index) {
 				int ret;
 
 				ret =
@@ -2456,7 +2472,8 @@ hpack_encode_block(hpack_table_t *table,
 		if (dyn_match == HPACK_LOOKUP_NAME_ONLY) {
 			idx = HPACK_STATIC_TABLE_SIZE + 1u + dyn_idx;
 			n = hpack_encode_int(
-			    out + pos, out_cap - pos, 0x40u, 6, idx);
+			    out + pos, out_cap - pos, literal_top, literal_bits,
+			    idx);
 			if (n == 0)
 				return HIVE_ERR_NOMEM;
 			pos += n;
@@ -2467,7 +2484,7 @@ hpack_encode_block(hpack_table_t *table,
 				return HIVE_ERR_NOMEM;
 			pos += slen;
 
-			if ((nv->flags & HIVE_NV_FLAG_NO_INDEX) == 0) {
+			if (!no_index) {
 				int ret;
 
 				ret =
@@ -2488,7 +2505,7 @@ hpack_encode_block(hpack_table_t *table,
 		n = hpack_encode_int(
 		    out + pos,
 		    out_cap - pos,
-		    (nv->flags & HIVE_NV_FLAG_NO_INDEX) ? 0x10u : 0x00u,
+		    no_index ? 0x10u : 0x00u,
 		    4,
 		    0);
 		if (n == 0)

@@ -120,6 +120,18 @@ typedef struct hive_mem {
  * memory must remain valid until hive_session_want_write() returns 0 after
  * all queued bytes have been drained, including across partial writes.
  * See ARCHITECTURE.md §6.5 and §9.4.
+ *
+ * A deferred (eg. flow controlled or otherwise temporarily empty) provider
+ * has two distinct "no bytes" results:
+ *
+ *   - return a negative value (HIVE_ERR_WOULDBLOCK): "no data right now,
+ *     keep my callback registered and call it again on the next
+ *     hive_session_send()". This is the deferred DATA provider pattern.
+ *   - return 0 without HIVE_DATA_FLAG_EOF: the source has produced all of
+ *     its bytes for now; its callback is unregistered, which is the
+ *     documented way to submit trailers with hive_submit_trailers().
+ *
+ * Conflating the two makes a temporarily empty provider lose its source.
  */
 typedef struct hive_data_source hive_data_source_t;
 
@@ -571,6 +583,11 @@ hive_session_recv(hive_session_t *session, const uint8_t *data, size_t len);
  * Calls callbacks.send() at most once per invocation, using a batched iovec.
  * Partial writes are normal: callbacks.send() returns bytes written and
  * hive_session_send() retains the unsent tail for the next call.
+ *
+ * Thread affinity: a session is not thread safe. hive_session_send(),
+ * hive_session_recv() and all submit functions must be serialized by the
+ * caller; a transport which writes from several threads has to serialize the
+ * session access itself.
  *
  * Returns HIVE_OK on success or a negative HIVE_ERR_* code on failure.
  */

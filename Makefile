@@ -136,7 +136,7 @@ test-clock: $(LIB_CLOCK)
 	@mkdir -p $(BUILD_TEST_DIR)
 	$(CC) $(CFLAGS_DEV) -DHIVE_TEST_CLOCK=1 $(EXTRA_CFLAGS) $(INCLUDES) \
 	    $(TEST_SRC) $(LIB_CLOCK) -o $(TEST_BIN_CLOCK)
-	$(TEST_BIN_CLOCK)
+	$(TEST_RUNNER) $(TEST_BIN_CLOCK)
 # --- TSan (Linux only) ------------------------------------------------------
 test-tsan: $(LIB_TSAN)
 	@mkdir -p $(BUILD_TEST_DIR)

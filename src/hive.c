@@ -139,8 +139,10 @@ standalone_decode_string(hive_hpack_decoder_t *dec,
 	if ((size_t)slen > src_len - int_consumed)
 		return HIVE_ERR_COMPRESSION;
 
-	if ((size_t)slen > (SIZE_MAX - 32u) / 2u)
+#if SIZE_MAX <= UINT32_MAX
+	if (slen > (SIZE_MAX - 32u) / 2u)
 		return HIVE_ERR_NOMEM;
+#endif
 	need = (size_t)slen * 2u + 32u;
 
 	if (is_name) {

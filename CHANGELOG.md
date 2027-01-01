@@ -4,6 +4,9 @@ All notable changes to libhive are documented here.
 
 ## [v1.1.1]
 
+- Added Windows (MinGW-w64) support: portable `struct iovec`/`ssize_t` handling,
+  `GetTickCount64()` monotonic clock, Makefile target/prefix detection, and
+  Wine-compatible test execution (`TEST_RUNNER`).
 - Documented the deferred DATA provider contract: a data source which has no
   bytes right now returns `HIVE_ERR_WOULDBLOCK` and keeps its callback
   registered, while returning `0` without `HIVE_DATA_FLAG_EOF` unregisters the

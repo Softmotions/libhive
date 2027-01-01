@@ -12,14 +12,25 @@
 #ifndef HIVE_H
 #define HIVE_H
 
-/* v1.x supports 64-bit POSIX targets only. */
+/* v1.x supports 64-bit POSIX and Windows (MinGW-w64) targets only. */
 #if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ < 8
 #error "libhive v1.x requires a 64-bit target"
 #endif
 
 #include <stddef.h>
 #include <stdint.h>
+#if defined(_WIN32)
+#include <sys/types.h>
+#ifndef HIVE_STRUCT_IOVEC_DEFINED
+#define HIVE_STRUCT_IOVEC_DEFINED
+struct iovec {
+	void *iov_base;
+	size_t iov_len;
+};
+#endif
+#else
 #include <sys/uio.h>
+#endif
 
 /* libhive release version. */
 #define HIVE_VERSION_MAJOR 1

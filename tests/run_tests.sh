@@ -11,6 +11,9 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TESTS_BIN="$REPO_ROOT/build/tests/run_tests"
+if [ ! -x "$TESTS_BIN" ] && [ -f "$TESTS_BIN.exe" ]; then
+	TESTS_BIN="$TESTS_BIN.exe"
+fi
 
 if [ ! -x "$TESTS_BIN" ]; then
 	echo "run_tests.sh: test binary not found: $TESTS_BIN" >&2
@@ -18,5 +21,8 @@ if [ ! -x "$TESTS_BIN" ]; then
 	exit 1
 fi
 
+if [ -n "${TEST_RUNNER:-}" ]; then
+	exec $TEST_RUNNER "$TESTS_BIN"
+fi
 exec "$TESTS_BIN"
 

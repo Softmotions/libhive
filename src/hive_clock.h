@@ -15,6 +15,15 @@ hive_monotonic_secs(void)
 
 #else
 
+#if defined(_WIN32)
+#include <windows.h>
+
+static inline uint64_t
+hive_monotonic_secs(void)
+{
+	return (uint64_t)(GetTickCount64() / 1000ULL);
+}
+#else
 #include <time.h>
 
 static inline uint64_t
@@ -26,6 +35,7 @@ hive_monotonic_secs(void)
 		return 0u;
 	return (uint64_t)ts.tv_sec;
 }
+#endif
 
 #endif
 

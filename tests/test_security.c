@@ -7,7 +7,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#if !defined(_WIN32)
 #include <sys/uio.h>
+#endif
 
 #include "../include/hive.h"
 #include "../src/hive_frame.h"

@@ -16,25 +16,31 @@
 #   make clean         - remove build artifacts
 #   make install       - install libhive.a and include/hive.h
 #
-# Compatible with GNU make (Linux) and BSD make (OpenBSD).
+# Compatible with GNU make (Linux, MinGW/MSYS2) and BSD make (OpenBSD).
 # Uses != for shell assignment - supported by GNU make >= 3.82 and BSD make.
 # Explicit per-file compile rules - no pattern rules (BSD make portable).
 # See TECH_STACK.md §5 for full build system documentation.
 # --- Platform detection -----------------------------------------------------
-OS != uname -s
+OS != uname -s 2>/dev/null || echo Windows_NT
 # --- Compiler ---------------------------------------------------------------
-CC = clang
-AR = ar
+CC ?= clang
+TARGET_TRIPLE != $(CC) -dumpmachine 2>/dev/null || echo unknown
+IS_WINDOWS != echo "$(TARGET_TRIPLE)" | grep -qiE 'mingw|windows' && echo 1 || echo 0
+EXE != if [ "$(IS_WINDOWS)" = "1" ]; then echo ".exe"; else echo ""; fi
+AR != $(CC) -print-prog-name=ar 2>/dev/null || echo ar
 CLANG_TIDY ?= clang-tidy
 H2SPEC ?= h2spec
 H2SPEC_HOST ?= 127.0.0.1
 H2SPEC_PORT ?= 8443
+TEST_RUNNER ?=
 # --- Platform-specific flags ------------------------------------------------
-CFLAGS_OS != if [ "$(OS)" = "Linux" ]; then echo "-DLINUX"; \
+CFLAGS_OS != if [ "$(IS_WINDOWS)" = "1" ]; then \
+                echo "-DWIN32_LEAN_AND_MEAN -D__USE_MINGW_ANSI_STDIO -Wno-pedantic-ms-format"; \
+             elif [ "$(OS)" = "Linux" ]; then echo "-DLINUX"; \
              elif [ "$(OS)" = "OpenBSD" ]; then echo "-DOPENBSD"; \
              else echo ""; fi
 # ASan/UBSan — Linux only; OpenBSD clang does not support -fsanitize=address.
-SANITIZERS != if [ "$(OS)" = "Linux" ]; then \
+SANITIZERS != if [ "$(OS)" = "Linux" ] && [ "$(IS_WINDOWS)" != "1" ]; then \
                   echo "-fsanitize=address,undefined"; \
               else echo ""; fi
 # --- Compiler flags ---------------------------------------------------------
@@ -90,10 +96,10 @@ LIB_REL   = $(BUILD_REL_DIR)/libhive.a
 LIB_VG    = $(BUILD_VG_DIR)/libhive.a
 LIB_TSAN  = $(BUILD_TSAN_DIR)/libhive.a
 LIB_CLOCK = $(BUILD_CLOCK_DIR)/libhive.a
-TEST_BIN       = $(BUILD_TEST_DIR)/run_tests
-TEST_BIN_VG    = $(BUILD_TEST_DIR)/run_tests_vg
-TEST_BIN_CLOCK = $(BUILD_TEST_DIR)/run_tests_tsclock
-PUBLIC_HEADER_BIN = $(BUILD_TEST_DIR)/public_header_consumer
+TEST_BIN       = $(BUILD_TEST_DIR)/run_tests$(EXE)
+TEST_BIN_VG    = $(BUILD_TEST_DIR)/run_tests_vg$(EXE)
+TEST_BIN_CLOCK = $(BUILD_TEST_DIR)/run_tests_tsclock$(EXE)
+PUBLIC_HEADER_BIN = $(BUILD_TEST_DIR)/public_header_consumer$(EXE)
 # Top-level copy — embedders and TECH_STACK.md reference libhive.a here.
 LIBHIVE_A = libhive.a
 # --- Test source ------------------------------------------------------------
@@ -120,7 +126,7 @@ release: $(LIB_REL)
 # --- Test (ASan/UBSan) ------------------------------------------------------
 test: $(TEST_BIN) $(PUBLIC_HEADER_BIN)
 	sh tests/run_tests.sh
-	$(PUBLIC_HEADER_BIN)
+	$(TEST_RUNNER) $(PUBLIC_HEADER_BIN)
 test-asan: test
 # --- Test with clock abstraction (RST_STREAM flood tests) ------------------
 # Recompiles the library with -DHIVE_TEST_CLOCK=1 so that hive_monotonic_secs()

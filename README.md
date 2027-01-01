@@ -1,7 +1,7 @@
 # libhive
 
-libhive is a standalone HTTP/2 protocol engine in C11 for 64-bit POSIX
-targets, supported on Linux and OpenBSD.
+libhive is a standalone HTTP/2 protocol engine in C11 for 64-bit POSIX and
+Windows (MinGW-w64) targets, supported on Linux, OpenBSD and Windows.
 It implements framing, stream state management, HPACK, flow control, push,
 GOAWAY, and h2c, while doing zero I/O: you feed received bytes into
 `hive_session_recv()`, submit work with `hive_submit_*()`, and flush queued
@@ -9,8 +9,8 @@ frames with `hive_session_send()` through your own transport layer.
 
 ## Requirements
 
-- 64-bit C11 compiler and POSIX interfaces (the default `Makefile` uses
-  `clang`)
+- 64-bit C11 compiler; POSIX interfaces or MinGW-w64 with winpthreads on
+  Windows (the default `Makefile` uses `clang`, override with `CC=...`)
 - No runtime dependency beyond the platform C/POSIX environment for the core
   static library
 
@@ -26,6 +26,18 @@ Optional install prefix:
 ```bash
 make install PREFIX=/opt/libhive
 ```
+
+Cross-compiling for Windows (MinGW-w64) and running the unit tests under Wine:
+
+```bash
+make clean
+make dev CC=x86_64-w64-mingw32-gcc PREFIX=/opt/libhive LIBDIR=/opt/libhive/lib
+make release CC=x86_64-w64-mingw32-gcc PREFIX=/opt/libhive LIBDIR=/opt/libhive/lib
+make test CC=x86_64-w64-mingw32-gcc TEST_RUNNER=wine
+```
+
+The native MSYS2/MinGW64 shell can use `CC=gcc` and run the test binaries
+directly. The `h2spec-server` target remains POSIX/OpenSSL specific.
 
 ## Minimal Integration Example (Server Role)
 
@@ -101,6 +113,8 @@ clang -std=c11 -Wall -Wextra -Wpedantic -Iinclude \
 ## Known Limitations
 
 - Zero I/O by design: sockets/TLS/event-loop ownership is entirely caller-side
+- Windows builds use MinGW-w64 and provide the same pure-C core library; the
+  WebSocket/h2spec conformance server and POSIX shell tooling remain Unix-only
 - Not thread-safe per session (`hive_session_recv/send/submit/free` must not race)
 - `hive_session_recv()` is non-reentrant and never performs transport I/O or
   invokes a DATA-source read callback. When its bounded output queue is full,
